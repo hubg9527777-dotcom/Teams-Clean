@@ -13,3 +13,13 @@ __pycache__/
 dist/
 安全审核报告.md
 设计与实现说明.md
+
+# Local-only network traces, private config and generated audit output
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*.log
+security-scan.json
+test-results.txt

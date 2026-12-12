@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Teams Clean",
-  "version": "6.3.1",
+  "version": "6.3.2",
   "description": "个人 Teams：聊天接口优先；聊天、联络人和活动按记录定位、核验移除、自动恢复与复扫。",
   "icons": {
     "128": "icon.png"

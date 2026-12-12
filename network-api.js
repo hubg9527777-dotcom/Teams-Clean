@@ -43,7 +43,7 @@
     headers (details) {
       if (!this.belongs(details)) return
       const request = this.run.requests.get(details.requestId)
-      if (!request) return
+      if (!request || !request.eligible || !request.empty || request.rejected) return
       const headers = P.safeHeaders((details.requestHeaders || []).filter(item => typeof item.value === 'string').map(item => [item.name, item.value]))
       request.headers = headers
     }
@@ -52,13 +52,16 @@
       if (run && this.now() > run.until) { this.run = null; return }
       if (!run) return
       const request = run.requests.get(details.requestId)
-      if (!request || details.tabId !== run.tabId) return
+      if (!request || details.tabId !== run.tabId || (details.documentId && details.documentId !== run.documentId)) return
       request.status = failed ? 0 : details.statusCode
       request.rejected = request.rejected || failed || ![200, 204].includes(details.statusCode)
+      if (request.rejected) request.headers = null
     }
     redirect (details) {
-      const request = this.run?.requests.get(details.requestId)
-      if (request) request.rejected = true
+      const run = this.run
+      if (!run || details.tabId !== run.tabId || (details.documentId && details.documentId !== run.documentId)) return
+      const request = run.requests.get(details.requestId)
+      if (request) { request.rejected = true; request.headers = null }
     }
     stop () { if (this.run) this.run.stopped = true }
     candidate (sender) {

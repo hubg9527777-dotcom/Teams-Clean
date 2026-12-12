@@ -94,13 +94,63 @@
       if (!key) continue
       if (ids.has(key.id)) throw new Error('多条记录缺少可区分标识，无法安全逐条清理，请改从记录行的右键菜单录制')
       ids.add(key.id)
-      items.push({ ...key, element, top: element.getBoundingClientRect().top })
+      const rect = element.getBoundingClientRect()
+      items.push({ ...key, element, top: rect.top, height: rect.height })
     }
     items.sort((a, b) => a.element.getBoundingClientRect().top - b.element.getBoundingClientRect().top)
     const loading = Boolean(root.closest('[aria-busy="true"]')) || [...root.querySelectorAll('[role="progressbar"], [aria-busy="true"]')].some(visible)
     const scrollState = []
-    for (let node = root; node && node !== document.body; node = node.parentElement) scrollState.push({ element: node, top: node.scrollTop, height: node.scrollHeight })
-    return { root, items, loading, scrollState }
+    for (let node = root; node && node !== document.body; node = node.parentElement) scrollState.push({ element: node, top: node.scrollTop, height: node.scrollHeight, client: node.clientHeight })
+    const declared = Number(root.getAttribute('aria-rowcount') || root.getAttribute('aria-setsize') || 0)
+    const virtual = declared > items.length || declared < 0 || items.some(item => item.element.getAttribute('aria-posinset') !== null || item.element.getAttribute('aria-rowindex') !== null) || Boolean(root.querySelector('[data-is-virtualized="true"]'))
+    const scrollable = scrollState.some(position => position.height > position.client + 8 || position.top > 2)
+    return { root, items, loading, scrollState, declared, virtual, scrollable }
+  }
+  // Positive local evidence, not merely absence from a recycled viewport.
+  // Replaced DOM nodes are normal during React synchronization; compare the
+  // anchored list and surrounding identities rather than element references alone.
+  function removalEvidence (before, after, id, knownRemoved = new Set()) {
+    if (!before || !after || before.loading || after.loading || !before.items.some(item => item.id === id) || after.items.some(item => item.id === id)) return ''
+    const remaining = before.items.filter(item => item.id !== id && !knownRemoved.has(item.id))
+    const afterIds = new Set(after.items.map(item => item.id))
+    const overlap = remaining.filter(item => afterIds.has(item.id)).length
+    const sameRoot = before.root === after.root
+    const anchoredReplacement = !sameRoot && (overlap > 0 || (!remaining.length && !after.items.length && ((before.root.id && before.root.id === after.root.id) || (before.root.getAttribute('data-tid') && before.root.getAttribute('data-tid') === after.root.getAttribute('data-tid')))))
+    if (!sameRoot && !anchoredReplacement) return ''
+    if (!before.virtual && !after.virtual && !before.scrollable && !after.scrollable && overlap === remaining.length && after.items.length < before.items.length) return sameRoot ? 'complete-list' : 'rerendered-list'
+    // In a scrollable list accept only a corroborating reduction in extent/count,
+    // with retained nearby identities and no unexplained scroll movement.
+    const oldScroll = before.scrollState.filter(p => p.height > p.client + 8 || p.top > 2)
+    const newScroll = after.scrollState
+    let shrunk = false
+    let fixedScroll = true
+    for (const old of oldScroll) {
+      const current = newScroll.find(p => p.element === old.element) || newScroll[before.scrollState.indexOf(old)]
+      if (!current) return ''
+      const delta = Math.max(0, old.height - current.height)
+      if (Math.abs(old.top - current.top) > delta + 3) return ''
+      if (Math.abs(old.top - current.top) > 2) fixedScroll = false
+      if (delta > 2) shrunk = true
+    }
+    const countReduced = before.declared > 0 && after.declared > 0 && after.declared < before.declared
+    if ((shrunk || countReduced) && (overlap > 0 || (!remaining.length && !after.items.length && sameRoot && !after.virtual))) return 'list-shrunk'
+    // Fixed-height virtual containers may not shrink. Require the same scroll
+    // position and two stable adjacent identities filling the deleted row's slot.
+    if (sameRoot && fixedScroll && oldScroll.length && !before.items.some(item => knownRemoved.has(item.id))) {
+      const index = before.items.findIndex(item => item.id === id)
+      const target = before.items[index]
+      const previous = before.items[index - 1]
+      const next = before.items[index + 1]
+      const next2 = before.items[index + 2]
+      const nextIndex = next ? after.items.findIndex(item => item.id === next.id && item.signature === next.signature) : -1
+      const movedNext = after.items[nextIndex]
+      const near = (a, b) => Math.abs(a - b) <= 4
+      if (target.height >= 16 && movedNext && near(movedNext.top, target.top) && next.top - target.top >= target.height - 4) {
+        if (previous && nextIndex > 0 && after.items[nextIndex - 1].id === previous.id && after.items[nextIndex - 1].signature === previous.signature && near(after.items[nextIndex - 1].top, previous.top)) return 'adjacent-compaction'
+        if (index === 0 && nextIndex === 0 && oldScroll.every(p => p.top <= 2) && next2 && after.items[1]?.id === next2.id && after.items[1]?.signature === next2.signature && near(after.items[1].top, next.top)) return 'adjacent-compaction'
+      }
+    }
+    return ''
   }
   function scrollers (root) {
     const results = new Set()
@@ -128,6 +178,8 @@
     return Boolean(value && value !== 'menu')
   }
   function intent (step) {
+    // A shared delete-dialog data-tid must never turn Cancel into Delete.
+    if ([step.label, step.control?.label, step.control?.aria].some(value => /^(?:cancel|close|no|取消|关闭|關閉|否|cancelar|cerrar|não|fechar)$/i.test(String(value || '').trim()))) return ''
     for (const value of [step.label, step.control?.label, step.control?.aria, step.control?.tid].filter(Boolean)) {
       if (/more options|more actions|更多|m[aá]s opciones|mais op[çc][õo]es|ellipsis|more-options/i.test(value)) return 'menu'
       if (/unblock|取消封锁|取消封鎖|desbloquear/i.test(value)) return 'unblock'
@@ -141,5 +193,5 @@
   function enabled (element) {
     return !element.disabled && element.getAttribute('aria-disabled') !== 'true' && !element.closest('[inert]')
   }
-  globalThis.TeamsCleanDom = Object.freeze({ ROWS, LAYERS, ACTIONS, identity, rowFor, capture, rootFor, scan, scroll, failureKind, destructive, intent, enabled })
+  globalThis.TeamsCleanDom = Object.freeze({ ROWS, LAYERS, ACTIONS, identity, rowFor, capture, rootFor, scan, scroll, removalEvidence, failureKind, destructive, intent, enabled })
 })()

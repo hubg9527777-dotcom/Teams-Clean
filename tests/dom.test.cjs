@@ -116,3 +116,45 @@ test('组件data-tid更新后，在当前弹层唯一的同意图控件仍能定
   menu.append(control); h.document.body.append(menu)
   assert.equal(h.api.find({ label: 'Delete', control: { tid: 'old-delete-button', label: 'Delete' }, scope: { role: 'menu' } }), control)
 })
+
+
+function panel635 (h, attrs, rect, style = {}) {
+  const layer = h.make('div', attrs, 'private-name-not-for-diagnostics')
+  layer.getBoundingClientRect = () => ({ left: rect[0], top: rect[1], width: rect[2], height: rect[3], right: rect[0] + rect[2], bottom: rect[1] + rect[3] })
+  Object.assign(layer.style, style)
+  h.document.body.append(layer)
+  return layer
+}
+
+test('联络人弹层修复：独立静态联络人侧栏不会阻止开始或误删', async () => {
+  const h = scene('success'); await h.record()
+  const layer = panel635(h, { role: 'listbox' }, [650,80,160,250]); let clicks = 0
+  const option = h.make('div', { role: 'option' }, 'private-person'); option.addEventListener('click', () => clicks++); layer.append(option)
+  await h.api.save(); assert.equal(h.api.progress().success,3); assert.equal(h.root.children.length,0); assert.equal(layer.isConnected,true); assert.equal(clicks,0)
+  const macro = h.storage['teams-clean-macro-v6-contacts']; const report = h.api.inspect(macro)
+  assert.equal(report.layers[0].reason,'separate-static-panel'); assert.equal(JSON.stringify(report).includes('private-'),false)
+})
+
+test('联络人弹层修复：屏幕外无焦点的非模态残留层不阻止联系人核验', async () => {
+  const h = scene('success'); await h.record(); panel635(h,{role:'menu'},[-500,100,80,80],{position:'absolute'})
+  await h.api.save(); assert.equal(h.api.progress().success,3)
+})
+
+test('联络人弹层修复：真实模态层即使不重叠也必须停止，关闭后继续原任务', async () => {
+  const h = scene('success'); await h.record(); const layer = panel635(h,{role:'dialog','aria-modal':'true'},[650,100,160,80]); let clicks=0
+  const cancel = h.make('button',{},'Cancel'); cancel.addEventListener('click',()=>clicks++); layer.append(cancel)
+  await h.api.save(); assert.equal(h.api.progress().rounds,0); assert.equal(h.api.progress().paused,true); assert.equal(clicks,0); assert.equal(h.root.children.length,3)
+  layer.remove(); await h.api.resume(); assert.equal(h.api.progress().success,3); assert.equal(h.root.children.length,0)
+})
+
+test('联络人弹层修复：重叠的非模态未知列表仍然阻断操作', async () => {
+  const h = scene('success'); await h.record(); panel635(h,{role:'listbox'},[100,100,200,150]); await h.api.save(); assert.equal(h.api.progress().rounds,0); assert.equal(h.api.progress().paused,true)
+})
+
+test('联络人弹层修复：独立浮动弹层不当作静态侧栏跳过', async () => {
+  const h = scene('success'); await h.record(); panel635(h,{role:'listbox'},[650,100,100,100],{position:'absolute'}); await h.api.save(); assert.equal(h.api.progress().rounds,0)
+})
+
+test('联络人弹层修复：短暂未知弹层自行消失后继续，不需要再次录制', async () => {
+  const h = scene('success'); await h.record(); const layer = panel635(h,{role:'listbox'},[100,100,200,150]); h.schedule(1150,()=>layer.remove()); await h.api.save(); assert.equal(h.api.progress().success,3)
+})

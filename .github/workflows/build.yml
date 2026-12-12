@@ -1,0 +1,63 @@
+name: Verify and Package Extension
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teams-clean-build-main
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'hubg9527777-dotcom/Teams-Clean' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_REPOSITORY" = 'hubg9527777-dotcom/Teams-Clean'
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          git init -q
+          git -c core.hooksPath=/dev/null -c credential.helper= -c protocol.file.allow=never -c protocol.ext.allow=never fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/hubg9527777-dotcom/Teams-Clean.git "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Select preinstalled Node 22
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_dir="$(find "$RUNNER_TOOL_CACHE/node" -mindepth 1 -maxdepth 1 -type d -name '22.*' | sort -V | tail -n 1)"
+          test -n "$node_dir"
+          test -x "$node_dir/x64/bin/node"
+          printf '%s\n' "$node_dir/x64/bin" >> "$GITHUB_PATH"
+      - name: Scan, test, build and verify
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          node scripts/ci-build.cjs
+      # This official action currently has known vulnerable upstream dependencies.
+      # Do not execute unless the maintainer explicitly accepts this exact pin's risk.
+      - name: Upload verified installation archive (explicit risk opt-in)
+        if: success() && vars.ALLOW_ARTIFACT_UPLOAD_7_0_2 == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Teams-Clean-verified-${{ github.sha }}
+          path: |
+            dist/${{ steps.build.outputs.archive }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
+          compression-level: 0
+      - name: Explain artifact availability
+        if: success() && vars.ALLOW_ARTIFACT_UPLOAD_7_0_2 != 'true'
+        run: echo 'Build passed. Artifact upload disabled pending dependency risk approval. Run the same local build to obtain the ZIP.' >> "$GITHUB_STEP_SUMMARY"

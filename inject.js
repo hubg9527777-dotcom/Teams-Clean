@@ -8,16 +8,19 @@
   let busy = false
   let activeController = null
   let recorder = null
+  let savingRecording = false
   let activeMacro = null
   let pausedMacro = null
   let state = freshState()
+  const taskStates = new Map()
+  let taskKey = ''
   let ui
   const history = []
-  const acknowledgedAlerts = new WeakSet()
+  const acknowledgedAlerts = new WeakMap()
   const isolatedFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : null
 
   function freshState () {
-    return { processed: new Set(), failed: new Set(), retries: new Map(), issues: new Map(), unadaptedIds: new Set(), success: 0, skipped: 0, rounds: 0, rejected: new Set(), hidden: new Set(), uncertainIds: new Set(), phase: 'delete', hideSubmitted: new Set() }
+    return { processed: new Set(), failed: new Set(), retries: new Map(), issues: new Map(), unadaptedIds: new Set(), success: 0, skipped: 0, rounds: 0, rejected: new Set(), hidden: new Set(), uncertainIds: new Set(), phase: 'delete', hideSubmitted: new Set(), pendingProof: new Map() }
   }
 
   function init () {
@@ -62,7 +65,7 @@
     const summary = document.createElement('summary')
     summary.textContent = '接口支持说明 / 运行日志'
     const explanation = document.createElement('p')
-    explanation.textContent = 'v6.3.1：聊天仍优先使用已校准接口。录制改为按记录行和控件定位，自动等待菜单、确认移除、恢复已识别错误、从顶部复扫。窗口变化后重新定位，不按旧屏幕坐标盲点。联系人和活动的旧录制需要重新录制一次。未确认结果会单独列出，不计作成功。接口认证仅在内存中保留。'
+    explanation.textContent = 'v6.3.2：聊天仍优先使用已校准接口。录制改为按记录行和控件定位，自动等待菜单、确认移除、恢复已识别错误、从顶部复扫。窗口变化后重新定位，不按旧屏幕坐标盲点。联系人和活动的旧录制需要重新录制一次。未确认结果会单独列出，不计作成功。接口认证仅在内存中保留。'
     const log = document.createElement('pre')
     const diagnose = createButton('diagnose', '复制诊断')
     const diagnostics = document.createElement('textarea')
@@ -105,13 +108,14 @@
     onUser(calibrate, 'click', handleCalibration)
     onUser(probe, 'click', handleProbe)
     onUser(verify, 'click', handleAcknowledgement)
-    onUser(engine, 'change', () => { pausedMacro = null; setRunningUi(); setStatus('已切换聊天方式，请按该方式校准或录制') })
+    taskKey = currentTaskKey()
+    onUser(engine, 'change', () => { switchTaskState(); setRunningUi(); setStatus('已切换聊天方式，请按该方式校准或录制') })
     onUser(stop, 'click', stopRun)
     onUser(continueButton, 'click', () => pausedMacro && startRun(pausedMacro, true))
     onUser(autoHide, 'change', () => { if (pausedMacro) state.autoHide = autoHide.checked })
     onUser(mode, 'change', () => {
       sessionStorage.setItem('teams-clean-kind-v6', mode.value)
-      pausedMacro = null
+      switchTaskState()
       setRunningUi()
       setStatus(`${names[mode.value]}：请先手动打开对应页面，录制或执行已存录制`)
     })
@@ -120,7 +124,17 @@
       if (event.isTrusted && event.key === 'Escape' && (running || recorder || apiCalibration)) stopRun()
     }, true)
     setRunningUi()
-    setStatus(apiMode() ? 'v6.3.1：按面板三步操作。接口删除优先，结束后再隐藏明确被拒绝的记录。' : 'v6.3.1：选择用途并打开列表，从一条记录开始录制完整删除。录制中的手动删除会立即生效。')
+    setStatus(apiMode() ? 'v6.3.2：按面板三步操作。接口删除优先，结束后再隐藏明确被拒绝的记录。' : 'v6.3.2：选择用途并打开列表，从一条记录开始录制完整删除。录制中的手动删除会立即生效。')
+  }
+
+  function currentTaskKey () { return `${ui.mode.value}:${apiMode() ? 'api' : 'macro'}` }
+  function switchTaskState () {
+    taskStates.set(taskKey, { state, pausedMacro, lastMacroDiagnostic })
+    taskKey = currentTaskKey()
+    const previous = taskStates.get(taskKey)
+    state = previous?.state || freshState()
+    pausedMacro = previous?.pausedMacro || null
+    lastMacroDiagnostic = previous?.lastMacroDiagnostic || null
   }
 
   function createButton (id, text) {
@@ -146,7 +160,7 @@
     ui.details.open = false
     recorder = { kind: ui.mode.value, trigger: null, actions: [], viewport: viewport(), page: { pathname: location.pathname, hash: location.hash }, lastEventTime: event.timeStamp, eventName: typeof PointerEvent === 'function' ? 'pointerdown' : 'mousedown' }
     recorder.onMouseDown = event => {
-      if (!event.isTrusted || isExtensionEvent(event) || ![0, 2].includes(event.button)) return
+      if (savingRecording || !event.isTrusted || isExtensionEvent(event) || ![0, 2].includes(event.button)) return
       if (recorder.actions.length >= 40) { cancelRecording(); setStatus('超过 40 个后续点击，请录制较短流程'); return }
       const step = recordedMouseStep(event)
       step.delayMs = recordedDelay(event.timeStamp - recorder.lastEventTime)
@@ -156,6 +170,7 @@
         try {
           recorder.rowAnchor = Dom.capture(row)
           recorder.sourceIdentity = Dom.identity(row)?.id
+          recorder.sourceSnapshot = Dom.scan(recorder.rowAnchor)
         } catch (error) { cancelRecording(); setStatus(error.message); return }
         const rect = row?.getBoundingClientRect()
         recorder.trigger = { ...step, relativeToRow: Boolean(rect), rowTarget: !event.target.closest('button, [role="button"]'), rowX: (event.clientX - rect.left) / rect.width, rowY: (event.clientY - rect.top) / rect.height, x: Math.round(event.clientX - rect.left), y: Math.round(event.clientY - rect.top) }
@@ -175,19 +190,38 @@
   }
 
   async function finishRecordingAndRun (event) {
+    if (!recorder || savingRecording) return
     const recorded = recorder
-    cancelRecording()
+    savingRecording = true
+    setRunningUi()
     const macro = { version: 6, rowSchema: 3, kind: recorded.kind, trigger: recorded.trigger, actions: recorded.actions, trailingDelayMs: recordedDelay(event.timeStamp - recorded.lastEventTime), viewport: recorded.viewport, rowAnchor: recorded.rowAnchor, page: recorded.page }
     try {
       Core.validateMacro(macro)
       if (!macro.rowAnchor) throw new Error('请完整录制一条列表记录的删除操作')
       if (![macro.trigger, ...macro.actions].some(step => Dom.destructive(step))) throw new Error('未录到删除、移除或隐藏控件，请录制完整删除流程')
-      if (Dom.scan(macro.rowAnchor).items.some(item => item.id === recorded.sourceIdentity)) throw new Error('刚才录制的记录仍在列表中，尚未确认删除；请等待页面同步后重新录制完整流程')
+      setStatus('正在等待手动删除同步，确认后自动保存并执行…')
+      let absent = 0
+      for (let i = 0; i < 100; i++) {
+        if (recorder !== recorded) return
+        if (location.pathname !== macro.page.pathname || location.hash !== macro.page.hash) throw new Error('当前页面与录制时不同，请返回相应列表后继续')
+        const snapshot = verificationScan(macro)
+        if (snapshot && !getVisibleFailureDialog(macro) && Dom.removalEvidence(recorded.sourceSnapshot, snapshot, recorded.sourceIdentity)) {
+          if (++absent >= 6) break
+        } else absent = 0
+        await Core.sleep(150)
+      }
+      if (recorder !== recorded) return
+      if (absent < 6) throw new Error('尚未确认手动删除成功；请核对列表。若记录已消失，可再次点击保存；若删除失败，请取消后重新录制')
       if (macro.kind === 'chat' && !macro.trigger.relativeToRow) throw new Error('聊天后备必须从聊天列表的一行开始录制，请重新录制')
       const key = savedKey(macro.kind)
       await chrome.storage.local.set({ [key]: macro })
+      if (recorder !== recorded) return
+      cancelRecording()
+      savingRecording = false
+      setRunningUi()
       if (!busy && !recorder) await startRun(macro, false)
     } catch (error) { setStatus(error.message) }
+    finally { savingRecording = false; setRunningUi() }
   }
 
   function assertEnvironment (macro) {
@@ -211,7 +245,7 @@
     activeMacro = macro
     activeController = new AbortController()
     const signal = activeController.signal
-    if (!resumed) { state = freshState(); state.autoHide = Boolean(ui.autoHide.checked) }
+    if (!resumed) { state = freshState(); state.autoHide = Boolean(ui.autoHide.checked); lastMacroDiagnostic = null }
     pausedMacro = null
     ui.details.open = false
     setRunningUi()
@@ -227,7 +261,7 @@
       })
     } catch (error) {
       pausedMacro = macro
-      setStatus(error.name === 'AbortError' ? `已暂停；成功响应/界面确认 ${state.success}，结果待核对 ${state.uncertain || 0}；点击“继续清理（保留进度）”恢复接口任务；录制任务点击“继续执行”` : `${error.message}；任务已暂停`)
+      setStatus(error.name === 'AbortError' ? `已暂停；成功响应/界面确认 ${state.success}，结果待核对 ${state.uncertainIds.size}；点击“继续清理（保留进度）”恢复接口任务；录制任务点击“继续执行”` : `${error.message}；任务已暂停`)
     } finally {
       running = false
       busy = false
@@ -265,7 +299,7 @@
     ui.verify.disabled = busy || apiCalibration || (!apiManualAck && !apiProbeSucceeded)
     ui.verify.textContent = apiManualAck ? '3. 确认手动删除成功' : '5. 已核对，启用批量'
     ui.action.style.display = isApi ? 'none' : ''
-    ui.action.disabled = busy
+    ui.action.disabled = busy || savingRecording
     ui.start.textContent = isApi && pausedMacro ? '继续清理（保留进度）' : isApi ? apiVerified ? '开始清理' : '3. 验证成功，开始清理' : '开始清理'
     ui.start.disabled = busy || Boolean(recorder) || apiCalibration || (isApi && (!apiReady || (!apiVerified && !apiProbeSucceeded)))
     ui.stop.style.display = busy || recorder || apiCalibration ? '' : 'none'
@@ -280,14 +314,40 @@
     assertEnvironment(macro)
     for (const issue of state.issues.values()) if (issue.outcome !== 'uncertain') issue.attempts = 0
     await Core.runAdaptiveQueue({
-      scan: () => { assertEnvironment(macro); return Dom.scan(macro.rowAnchor) },
+      scan: async () => {
+        // A list can briefly unmount after a successful deletion.
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const snapshot = verificationScan(macro)
+          if (snapshot) return snapshot
+          await delay(150)
+        }
+        throw new Error('列表长时间未恢复，已保留进度，请返回原列表')
+      },
       execute: item => executeRecordedItem(macro, item),
       reset: () => Dom.scroll(macro.rowAnchor, true),
       scroll: () => Dom.scroll(macro.rowAnchor),
-      reconcile: async (id, seen) => !seen.has(id),
+      // A virtualized/filtered list not showing a record is not positive evidence of deletion.
+      reconcile: async () => false,
+      reconcileSnapshot: async snapshot => {
+        const confirmed = []
+        for (const [id, proof] of state.pendingProof) {
+          if (!state.failed.has(id) && !state.uncertainIds.has(id)) { state.pendingProof.delete(id); continue }
+          const evidence = Dom.removalEvidence(proof.before, snapshot, id, state.processed)
+          if (!evidence || getVisibleFailureDialog(macro) || transientLayers(macro, snapshot.root).length) continue
+          await delay(450)
+          const again = verificationScan(macro)
+          if (again && !getVisibleFailureDialog(macro) && !transientLayers(macro, again.root).length && Dom.removalEvidence(proof.before, again, id, state.processed)) {
+            confirmed.push(id)
+          }
+        }
+        return confirmed
+      },
+      maxConsecutiveUncertain: 3,
       wait: (ms, currentSignal) => Core.sleep(ms, currentSignal),
       state, signal,
-      status: (progress, pass) => setStatus(`${names[macro.kind]}：第 ${pass}/3 遍，移除已确认 ${progress.success}，未完成 ${progress.failed.size}（待核对 ${progress.uncertainIds.size}）`)
+      status: (progress, pass, outcome, reason) => {
+        setStatus(`${names[macro.kind]}：第 ${pass}/3 遍，移除已确认 ${progress.success}，未完成 ${progress.failed.size}（待核对 ${progress.uncertainIds.size}）${reason ? `；${reason}` : ''}`)
+      }
     })
     setStatus(`${names[macro.kind]}扫描结束：移除已确认 ${state.success}，未完成 ${state.failed.size}，其中结果待核对 ${state.uncertainIds.size}。已从顶部复扫3遍；请刷新核对同步结果。${state.failed.size ? '可在运行日志查看未完成原因，未计为清理成功。' : ''}`)
     for (const issue of state.issues.values()) setStatus(`未完成：${issue.reason}`)
@@ -297,15 +357,17 @@
   }
 
   async function executeRecordedItem (macro, item) {
-    const transaction = { submitted: false }
+    const transaction = { submitted: false, possible: false, stage: 'trigger' }
     let result
+    let before
     try {
       if (!await recoverRecordedUi(macro)) return { outcome: 'failure', fatal: true, reason: '无法关闭当前弹层，已保留进度，请检查页面' }
       const current = Dom.scan(macro.rowAnchor).items.find(candidate => candidate.id === item.id)
-      if (!current || current.signature !== item.signature) return { outcome: 'uncertain', reason: '执行前记录已变化，未发送删除' }
+      if (!current || current.signature !== item.signature) return { outcome: 'failure', reason: '执行前记录已变化，未发送删除' }
       current.element.scrollIntoView({ block: 'nearest' })
       await delay(100)
-      const before = Dom.scan(macro.rowAnchor)
+      before = Dom.scan(macro.rowAnchor)
+      if (before.loading || !before.items.some(candidate => candidate.id === item.id && candidate.signature === item.signature)) return { outcome: 'transient', reason: '列表正在同步，未发送删除' }
       const guard = () => {
         const root = Dom.rootFor(macro.rowAnchor)
         const live = Dom.identity(current.element)
@@ -313,70 +375,138 @@
       }
       result = await replayOne(macro, current.element, transaction, guard)
       const outcome = typeof result === 'string' ? result : result?.outcome
-      if (outcome === 'success' && await waitForRecordRemoved(macro, item, before, 10000)) return 'success'
+      if ((outcome === 'success' || transaction.submitted || transaction.possible) && await waitForRecordRemoved(macro, item, before, outcome === 'rejected' || outcome === 'transient' ? 2000 : 12000)) return 'success'
       const lateFailure = getVisibleFailureDialog()
-      if (lateFailure) result = await handleFailureDialog(lateFailure)
+      if (lateFailure) {
+        result = await handleFailureDialog(lateFailure)
+        if ((transaction.submitted || transaction.possible) && await waitForRecordRemoved(macro, item, before, 2000)) return 'success'
+      }
       const finalOutcome = typeof result === 'string' ? result : result?.outcome
       if (finalOutcome === 'rejected' || finalOutcome === 'transient') {
+        if ((transaction.submitted || transaction.possible) && before) state.pendingProof.set(item.id, { before, stable: 0 })
         if (!await recoverRecordedUi(macro)) return { outcome: 'failure', fatal: true, reason: '错误弹窗无法恢复' }
-        return { outcome: finalOutcome === 'rejected' ? 'rejected' : 'failure', reason: finalOutcome === 'rejected' ? 'Teams 明确拒绝此记录，将在下一遍复扫重试' : 'Teams 暂时失败，已关闭提示，将在下一遍复扫重试' }
+        return { outcome: finalOutcome === 'rejected' ? 'rejected' : 'transient', reason: finalOutcome === 'rejected' ? 'Teams 明确拒绝此记录，将在下一遍复扫重试' : 'Teams 暂时失败，已关闭提示，将在下一遍复扫重试' }
       }
-      if (!await recoverRecordedUi(macro)) return { outcome: 'failure', fatal: true, reason: '录制失败后弹层无法恢复' }
-      return { outcome: transaction.submitted ? 'uncertain' : 'failure', reason: result?.reason || (transaction.submitted ? '已提交点击但未确认移除，本轮不重复提交，继续处理其他记录' : '步骤尚未完成，下一遍从该记录重新定位') }
+      if ((transaction.submitted || transaction.possible) && before) state.pendingProof.set(item.id, { before, stable: 0 })
+      if (!await recoverRecordedUi(macro)) return { outcome: (transaction.submitted || transaction.possible) ? 'uncertain' : 'failure', fatal: true, reason: '录制失败后弹层无法恢复' }
+      const reason = result?.reason || ((transaction.submitted || transaction.possible) ? '已提交点击但未确认移除，本轮不重复提交' : '步骤尚未完成，下一遍从该记录重新定位')
+      if (!result?.reason) lastMacroDiagnostic = { stage: transaction.stage, submitted: transaction.submitted, reason }
+      return { outcome: (transaction.submitted || transaction.possible) ? 'uncertain' : 'failure', reason }
     } catch (error) {
       if (error.name === 'AbortError') {
-        if (transaction.submitted) { state.uncertainIds.add(item.id); state.failed.add(item.id); state.issues.set(item.id, { outcome: 'uncertain', reason: '提交后暂停，结果待核对' }) }
+        if (transaction.submitted || transaction.possible) { if (before) state.pendingProof.set(item.id, { before, stable: 0 }); state.uncertainIds.add(item.id); state.failed.add(item.id); state.issues.set(item.id, { outcome: 'uncertain', reason: '提交后暂停，结果待核对' }) }
         throw error
       }
-      const recovered = await recoverRecordedUi(macro)
-      return { outcome: transaction.submitted ? 'uncertain' : 'failure', fatal: !recovered, reason: error.message }
+      if ((transaction.submitted || transaction.possible) && before) state.pendingProof.set(item.id, { before, stable: 0 })
+      const recovered = await recoverRecordedUi(macro).catch(recoveryError => { if (recoveryError.name === 'AbortError') { if (state.pendingProof.has(item.id)) { state.uncertainIds.add(item.id); state.failed.add(item.id); state.issues.set(item.id, { outcome: 'uncertain', reason: '恢复界面时暂停，结果待核对' }) }; throw recoveryError }; return false })
+      if ((transaction.submitted || transaction.possible) && before && await waitForRecordRemoved(macro, item, before, 12000).catch(verifyError => { if (verifyError.name === 'AbortError') { state.uncertainIds.add(item.id); state.failed.add(item.id); state.issues.set(item.id, { outcome: 'uncertain', reason: '核验时暂停，结果待核对' }); throw verifyError }; return false })) { state.pendingProof.delete(item.id); return 'success' }
+      if ((transaction.submitted || transaction.possible) && before) state.pendingProof.set(item.id, { before, stable: 0 })
+      if (recovered || lastMacroDiagnostic?.stage !== 'recover-ui') lastMacroDiagnostic = { stage: transaction.stage, submitted: transaction.submitted, possible: transaction.possible, reason: '回放事件或核验异常' }
+      return { outcome: (transaction.submitted || transaction.possible) ? 'uncertain' : 'failure', fatal: !recovered, reason: error.message }
+    }
+  }
+
+  function verificationScan (macro) {
+    Core.assertActive(activeController?.signal)
+    if (location.pathname !== macro.page?.pathname || location.hash !== macro.page?.hash) throw new Error('当前页面与录制时不同，请返回相应列表后继续')
+    try { return Dom.scan(macro.rowAnchor) } catch (error) {
+      if (/列表未找到或存在多个匹配/.test(error.message)) return null
+      throw error
     }
   }
 
   async function waitForRecordRemoved (macro, item, before, timeoutMs) {
-    let absent = 0
+    let stable = 0
+    let evidence = ''
     for (let attempt = 0; attempt < Math.ceil(timeoutMs / 150); attempt++) {
       Core.assertActive(activeController?.signal)
-      const failure = getVisibleFailureDialog()
+      const snapshot = verificationScan(macro)
+      const failure = getVisibleFailureDialog(macro)
       if (failure) return false
-      const snapshot = Dom.scan(macro.rowAnchor)
-      // A virtualized row leaving the rendered window is not a deletion.
-      // Allow only scroll clamping caused by a shrinking list, not navigation.
-      if (before.scrollState.some(position => !position.element.isConnected || Math.abs(position.element.scrollTop - position.top) > Math.max(0, position.height - position.element.scrollHeight) + 2)) return false
-      const present = snapshot.items.some(current => current.id === item.id)
-      const loading = snapshot.root.closest('[aria-busy="true"]') || snapshot.root.querySelector('[role="progressbar"], [aria-busy="true"]')
-      if (!present && !loading) { if (++absent >= 5) return true } else absent = 0
+      const proof = snapshot && !transientLayers(macro, snapshot.root).length && Dom.removalEvidence(before, snapshot, item.id)
+      if (proof) {
+        stable = proof === evidence ? stable + 1 : 1
+        evidence = proof
+        if (stable >= 6) { lastMacroDiagnostic = { stage: 'verified', evidence }; return true }
+      } else { stable = 0; evidence = '' }
       await delay(150)
     }
     return false
   }
 
+  const LAYER_SELECTOR = '[role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"]'
+
+  function layerInspection (macro, knownRoot) {
+    const root = knownRoot || (macro.rowSchema === 3 ? Dom.rootFor(macro.rowAnchor) : null)
+    const bounds = root?.getBoundingClientRect()
+    const overlaps = (a, b) => a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    return [...document.querySelectorAll(LAYER_SELECTOR)].map(layer => {
+      const rect = layer.getBoundingClientRect()
+      const style = getComputedStyle(layer)
+      const role = layer.getAttribute('role')
+      const modal = layer.getAttribute('aria-modal') === 'true' || role === 'alertdialog'
+      const focus = layer.contains(document.activeElement)
+      const inViewport = overlaps(rect, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }) && rect.width > 0 && rect.height > 0
+      const intersects = Boolean(overlaps(rect, bounds))
+      const recorded = macro.actions.some(step => step.scope && (step.scope.role === role || (step.scope.modal && modal)) &&
+        (Boolean(step.scope.label && scopeSimilarity(layer, step.scope) >= 30) || [...layer.querySelectorAll(Dom.ACTIONS)].some(element => isVisible(element) && matchesRecordedControl(element, step))))
+      let reason = 'blocking'
+      if (!isVisible(layer)) reason = 'hidden'
+      else if (root && layer.contains(root)) reason = 'list-container'
+      else if (macro.kind === 'contacts' && !modal && !focus && !inViewport) reason = 'outside-viewport'
+      else if (macro.kind === 'contacts' && !modal && !focus && style.pointerEvents === 'none' && Number(style.opacity) === 0 && ![...layer.querySelectorAll(Dom.ACTIONS)].some(e => isVisible(e) && getComputedStyle(e).pointerEvents !== 'none')) reason = 'transparent-inactive'
+      // A nonmodal, in-flow sidebar listbox/dialog outside the contact list is
+      // not a deletion popup. Never exempt a recorded control or a floating layer.
+      else if (macro.kind === 'contacts' && root && !modal && !focus && !recorded && !intersects && ['listbox', 'dialog'].includes(role) &&
+        ['static', 'relative'].includes(style.position) && !layer.closest('[aria-modal="true"], [role="alertdialog"], [popover]') &&
+        !layer.querySelector('[role="menuitem"]') && ![...layer.querySelectorAll(Dom.ACTIONS)].some(e => isVisible(e) && Dom.destructive({ label: getOwnVisibleText(e) }))) reason = 'separate-static-panel'
+      return { layer, reason, role: diagnosticRole(layer), modal, focus, inViewport: Boolean(inViewport), intersects, recorded, position: ['static','relative','absolute','fixed','sticky'].includes(style.position) ? style.position : null,
+        rect: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) } }
+    })
+  }
+
+  function layerReport (macro) {
+    try {
+      const inspected = layerInspection(macro)
+      return { total: inspected.length, blocking: inspected.filter(entry => entry.reason === 'blocking').length,
+        layers: inspected.slice(0, 40).map(({ layer, ...entry }) => entry) }
+    } catch (_) { return { unavailable: true, reason: 'list-or-layer-inspection-failed' } }
+  }
+
   async function recoverRecordedUi (macro) {
     assertEnvironment(macro)
+    const blocked = reason => {
+      lastMacroDiagnostic = { stage: 'recover-ui', reason, layers: layerReport(macro) }
+      return false
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
-      const failure = getVisibleFailureDialog()
+      const failure = getVisibleFailureDialog(macro)
       if (failure) { await handleFailureDialog(failure); continue }
       const layers = transientLayers(macro)
       if (!layers.length) return true
       const layer = layers[layers.length - 1]
-      if (!macro.actions.some(step => step.scope && Boolean(findRecordedScope(step.scope)) && findRecordedScope(step.scope) === layer)) return false
-      // Never confirm an unknown popup while recovering. Only cancel or dismiss.
-      const cancel = [...layer.querySelectorAll(Dom.ACTIONS)].find(element => Dom.enabled(element) && isVisible(element) && /^(cancel|close|dismiss|取消|关闭|關閉|cancelar|cerrar|fechar)$/i.test(getOwnVisibleText(element)))
-      if (cancel) {
+      if (!macro.actions.some(step => step.scope && findRecordedScope(step.scope) === layer) ||
+        (macro.kind === 'contacts' && !layerInspection(macro).some(entry => entry.layer === layer && entry.recorded))) {
+        // Give disappearing React portals one brief chance to settle. Unknown
+        // live popups are never clicked or confirmed automatically.
+        if (attempt < 2) { await delay(250); continue }
+        return blocked('unrecognized-layer')
+      }
+      const cancels = [...layer.querySelectorAll(Dom.ACTIONS)].filter(element => Dom.enabled(element) && isVisible(element) && /^(cancel|close|dismiss|取消|关闭|關閉|cancelar|cerrar|fechar)$/i.test(getOwnVisibleText(element)))
+      if (cancels.length === 1) {
+        const cancel = cancels[0]
         const rect = cancel.getBoundingClientRect()
         dispatchLeftClick(cancel, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
-      } else if (layer.getAttribute('role') === 'menu' || layer.getAttribute('role') === 'listbox') {
+      } else if (!cancels.length && (layer.getAttribute('role') === 'menu' || layer.getAttribute('role') === 'listbox')) {
         layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, composed: true }))
-      } else return false
+      } else return blocked('no-unique-dismiss-control')
       await delay(300)
     }
-    return transientLayers(macro).length === 0
+    return transientLayers(macro).length === 0 || blocked('layer-still-open')
   }
 
-  function transientLayers (macro) {
-    const root = macro.rowSchema === 3 ? Dom.rootFor(macro.rowAnchor) : null
-    return [...document.querySelectorAll('[role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"]')]
-      .filter(isVisible).filter(layer => !root || !layer.contains(root))
+  function transientLayers (macro, knownRoot) {
+    return layerInspection(macro, knownRoot).filter(entry => entry.reason === 'blocking').map(entry => entry.layer)
   }
 
   async function replayOne (macro, row, transaction = { submitted: false }, guard = () => {}) {
@@ -388,9 +518,13 @@
     const target = await targetAtMacroPoint(macro, row)
     if (!target) return macroFailure('trigger', '首次点击未匹配录制控件（请重新录制；诊断将报告命中的节点）', macro.trigger, row)
     guard()
-    if (macro.trigger.type === 'click' && !macro.trigger.rowTarget && Dom?.destructive(macro.trigger)) transaction.submitted = true
-    await dispatchRecordedAction(target, replayPointForTrigger(target, macro, row), { ...macro.trigger, isTrigger: true }, guard)
+    await dispatchRecordedAction(target, replayPointForTrigger(target, macro, row), { ...macro.trigger, isTrigger: true }, guard, () => {
+      if (macro.trigger.type === 'click' && !macro.trigger.rowTarget && Dom?.destructive(macro.trigger)) {
+        if (macro.actions.length) transaction.possible = true; else transaction.submitted = true
+      }
+    })
     for (let stepIndex = 0; stepIndex < macro.actions.length; stepIndex++) {
+      transaction.stage = `step-${stepIndex + 1}`
       const recordedStep = macro.actions[stepIndex]
       const step = normalizeRecordedStep(recordedStep)
       await delay(macro.rowSchema === 3 ? Math.min(step.delayMs, 500) : step.delayMs)
@@ -404,14 +538,23 @@
       if (!action) return macroFailure(`step-${stepIndex + 1}`, `第 ${stepIndex + 1} 个后续步骤未出现或未匹配；可能菜单未打开或页面忽略脚本事件`, step, row)
       // If a recorded row navigation opens an unscoped destructive button,
       // require it to belong to this row or an explicit recorded popup.
-      if (macro.rowSchema === 3 && Dom.destructive(step) && !step.scope && !row?.contains(action)) return { outcome: 'failure', reason: '破坏性步骤不在当前记录或录制弹层内，请从记录菜单重新录制' }
+      if (macro.rowSchema === 3 && (Dom.destructive(step) || transaction.submitted || transaction.possible) && !step.scope && !row?.contains(action)) return { outcome: 'failure', reason: '破坏性步骤不在当前记录或录制弹层内，请从记录菜单重新录制' }
       guard()
-      if (Dom?.destructive(step)) transaction.submitted = true
-      await dispatchRecordedAction(action, replayPointForAction(action, step), step, guard)
+      await dispatchRecordedAction(action, replayPointForAction(action, step), step, guard, () => {
+        // A confirmation may be labelled only OK/Yes. Once any destructive action was
+        // dispatched, keep the result uncertain until positive evidence is available.
+        if (Dom?.destructive(step) || (transaction.possible && stepIndex === macro.actions.length - 1)) {
+          if (stepIndex === macro.actions.length - 1) transaction.submitted = true; else transaction.possible = true
+        }
+      })
     }
+    transaction.stage = 'verify-removal'
     await delay(macro.rowSchema === 3 ? 300 : macro.trailingDelayMs)
-    const finalFailure = await waitForFailureDialog(650)
+    const finalFailure = await waitForFailureDialog(350)
     if (finalFailure) return handleFailureDialog(finalFailure)
+    // The row-aware verifier already checks that dialogs are closed and the
+    // result is stable; do not wait twice or fail on a temporary unmount.
+    if (macro.rowSchema === 3) return 'success'
     if (!await waitForFixedPositionToSettle(macro, 10000)) throw new Error('菜单或确认弹窗长时间未关闭')
     return 'success'
   }
@@ -419,7 +562,7 @@
   async function handleFailureDialog (dialog) {
     const outcome = Dom?.failureKind(getAccessibleText(dialog)) || 'rejected'
     if (dialog.getAttribute('role') === 'alert' && dialog.getAttribute('aria-modal') !== 'true') {
-      acknowledgedAlerts.add(dialog)
+      acknowledgedAlerts.set(dialog, getAccessibleText(dialog))
       return outcome
     }
     closeFailureDialog(dialog)
@@ -441,15 +584,31 @@
     throw new Error('点击已完成，但未确认该聊天从列表移除，请检查后继续')
   }
 
-  async function dispatchRecordedAction (target, point, step, guard = () => {}) {
+  // Recheck the selected control itself as well as the record. A page can
+  // recycle the same button node synchronously during pointer/mouse events.
+  function controlGuard (target, guard = () => {}, allowHover = false) {
+    const fingerprint = () => JSON.stringify([target.tagName, target.getAttribute('role'), target.getAttribute('data-tid'), target.getAttribute('aria-label'), getOwnVisibleText(target)])
+    const original = fingerprint()
+    const layer = target.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"]')
+    return () => {
+      guard()
+      if (!target.isConnected || !Dom.enabled(target) || (!isVisible(target) && !(allowHover && hoverControlAvailable(target))) ||
+        fingerprint() !== original || target.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"]') !== layer) {
+        throw new Error('点击期间控件已改变或禁用，已阻止后续点击')
+      }
+    }
+  }
+
+  async function dispatchRecordedAction (target, point, step, guard = () => {}, onDispatch = () => {}) {
     assertEnvironment(activeMacro)
     guard()
     if (Dom && !Dom.enabled(target)) throw new Error('控件尚未启用，将重新定位')
     if (!target?.isConnected || (!isVisible(target) && !(step.isTrigger && hoverControlAvailable(target)))) throw new Error('点击前控件已消失，请检查后继续')
+    const checked = controlGuard(target, guard, step.isTrigger)
+    checked()
     dispatchMouseMove(target, point)
-    guard()
-    if (!target.isConnected) throw new Error('悬停期间控件已变化，已阻止继续点击')
-    return isRightMouseAction(step) ? dispatchRightClick(target, point, guard) : dispatchLeftClick(target, point, guard)
+    checked()
+    return isRightMouseAction(step) ? dispatchRightClick(target, point, checked) : dispatchLeftClick(target, point, checked, onDispatch)
   }
   let localNetworkTemplate = null
   let calibrationSerial = 0
@@ -482,6 +641,7 @@
     try {
       if (!apiCalibration) {
         pausedMacro = null
+        state = freshState()
         localNetworkTemplate = null
         apiTransport = 'network'
         apiReady = false
@@ -493,7 +653,7 @@
         calibrationIssue = null
         probeTarget = null
         ui.verify.hidden = true
-        await networkCommand('begin', { ids: getChatItems().map(item => item.id) })
+        await networkCommand('begin', { ids: getChatItems().map(item => item.id).filter(TeamsCleanApiPolicy.chatId).slice(0, 2000) })
         networkDeadline = Date.now() + 120000
         if (serial !== calibrationSerial) return
         apiCalibration = true
@@ -513,7 +673,7 @@
         await handleProbe()
       }
     } catch (error) {
-      calibrationIssue = error.message
+      calibrationIssue = error.pending ? 'pending' : 'calibration-failed'
       apiCalibration = Boolean(error.pending)
       apiReady = false
       apiManualAck = false
@@ -710,8 +870,8 @@
         let response
         for (let attempt = 0; attempt < 4; attempt++) {
           Core.assertActive(signal)
-          setStatus(`接口处理中：${shortText(item.id)}；成功响应 ${state.success}，跳过 ${state.skipped}`)
-          try { response = await apiCommand('delete', { id: item.id }) } catch (error) {
+          setStatus(`接口处理中；成功响应 ${state.success}，跳过 ${state.skipped}`)
+          try { state.rounds++; response = await apiCommand('delete', { id: item.id }) } catch (error) {
             if (error.notSent) throw new Error(`未发送删除请求：${error.message}`)
             response = { outcome: 'uncertain', status: 0 }
           }
@@ -748,7 +908,7 @@
           state.skipped++
           if ([200, 400, 403, 409, 422].includes(response.status)) state.rejected.add(item.id)
           consecutiveRejected = [404, 410].includes(response.status) ? consecutiveRejected + 1 : 0
-          setStatus(`服务端拒绝 HTTP ${response.status}，已跳过 ${shortText(item.id)}；成功 ${state.success}，跳过 ${state.skipped}`)
+          setStatus(`服务端拒绝 HTTP ${response.status}，已跳过当前聊天；成功 ${state.success}，跳过 ${state.skipped}`)
           if (macro.targetId) throw new Error('单条验证被拒绝，不能启用批量；请改选普通聊天重新校准')
           if (consecutiveRejected >= 3) throw new Error('连续三条返回 404/410，可能是接口发生变化，已暂停；请重新校准')
         } else {
@@ -785,7 +945,7 @@
         continue
       }
       emptyRounds = 0
-      setStatus(`删除阶段已结束；正在隐藏无法删除的聊天：${shortText(getOwnVisibleText(item.element))}；隐藏已确认 ${state.hidden.size}`)
+      setStatus(`删除阶段已结束；正在隐藏无法删除的聊天；隐藏已确认 ${state.hidden.size}`)
       if (state.hideSubmitted.has(item.id)) throw new Error('这条聊天已发送隐藏点击但未确认移除，请手动核对；不会重复点击')
       await hideRejectedItem(item, signal)
       state.hidden.add(item.id)
@@ -795,45 +955,65 @@
   }
 
   function exactHideAction (root) {
-    return [...root.querySelectorAll('button, [role="menuitem"], [role="button"]')]
-      .find(element => !isExtensionElement(element) && isVisible(element) && /^(隐藏|隱藏|隐藏聊天|隱藏聊天|hide|hide chat)$/i.test(getOwnVisibleText(element)))
+    const matches = [...root.querySelectorAll('button, [role="menuitem"], [role="button"]')]
+      .filter(element => !isExtensionElement(element) && isVisible(element) && Dom.enabled(element) && /^(隐藏|隱藏|隐藏聊天|隱藏聊天|hide|hide chat)$/i.test(getOwnVisibleText(element)))
+    return matches.length === 1 ? matches[0] : null
   }
 
   async function hideRejectedItem (item, signal) {
-    Core.assertActive(signal)
+    const layers = () => [...document.querySelectorAll('[role="menu"], [role="dialog"], [role="alertdialog"]')].filter(isVisible)
+    const guard = () => {
+      Core.assertActive(signal)
+      if (!item.element.isConnected || !isVisible(item.element) || !getChatItems().some(current => current.id === item.id && current.element === item.element)) throw new Error('隐藏目标已变化，已阻止点击其他聊天')
+    }
+    guard()
+    if (layers().length) throw new Error('存在未关闭的菜单或弹窗，请关闭后继续隐藏')
     item.element.scrollIntoView({ block: 'nearest' })
     revealTarget(item.element, item.element)
     await nextPaint()
+    guard()
+    if (layers().length) throw new Error('隐藏前出现其他菜单或弹窗，已停止')
     const rect = item.element.getBoundingClientRect()
-    dispatchRightClick(item.element, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+    dispatchRightClick(item.element, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }, guard)
     let action = null
+    let menu = null
     for (let attempt = 0; attempt < 50; attempt++) {
-      Core.assertActive(signal)
-      const menus = [...document.querySelectorAll('[role="menu"]')].filter(isVisible)
-      if (menus.length === 1) action = exactHideAction(menus[0])
+      guard()
+      const visible = layers()
+      if (visible.length === 1 && visible[0].getAttribute('role') === 'menu') { menu = visible[0]; action = exactHideAction(menu) }
       if (action) break
       await delay(100)
     }
-    if (!action) throw new Error('未找到这条聊天右键菜单的“隐藏”，请手动核对界面后继续；未点击其他菜单项')
-    Core.assertActive(signal)
+    if (!action) throw new Error('未找到唯一的聊天右键菜单“隐藏”，请手动核对界面后继续；未点击其他菜单项')
+    const menuGuard = controlGuard(action, () => {
+      guard()
+      if (layers().length !== 1 || layers()[0] !== menu || exactHideAction(menu) !== action) throw new Error('隐藏菜单已变化，已阻止后续点击')
+    })
+    menuGuard()
     const point = action.getBoundingClientRect()
-    state.hideSubmitted.add(item.id)
-    dispatchLeftClick(action, { x: point.left + point.width / 2, y: point.top + point.height / 2 })
+    dispatchLeftClick(action, { x: point.left + point.width / 2, y: point.top + point.height / 2 }, menuGuard, () => state.hideSubmitted.add(item.id))
     let absent = 0
     let confirmedDialog = false
     for (let attempt = 0; attempt < 100; attempt++) {
-      // A pause after the click may leave a completed hide; preserve its result first.
+      // Do not confirm an unrelated dialog after the target has disappeared.
       if (!getChatItems().some(current => current.id === item.id)) {
         if (++absent >= 2 || item.element.isConnected === false) { state.hidden.add(item.id); state.hideSubmitted.delete(item.id); return }
+        await delay(100)
+        continue
       } else absent = 0
-      Core.assertActive(signal)
-      const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(isVisible)
-      if (!confirmedDialog && dialogs.length === 1) {
-        const confirm = exactHideAction(dialogs[0])
+      guard()
+      const dialogs = layers()
+      if (!confirmedDialog && dialogs.length === 1 && ['dialog', 'alertdialog'].includes(dialogs[0].getAttribute('role'))) {
+        const dialog = dialogs[0]
+        const confirm = exactHideAction(dialog)
         if (confirm) {
           confirmedDialog = true
+          const checked = controlGuard(confirm, () => {
+            guard()
+            if (layers().length !== 1 || layers()[0] !== dialog || exactHideAction(dialog) !== confirm) throw new Error('隐藏确认框已变化，已阻止后续点击')
+          })
           const box = confirm.getBoundingClientRect()
-          dispatchLeftClick(confirm, { x: box.left + box.width / 2, y: box.top + box.height / 2 })
+          dispatchLeftClick(confirm, { x: box.left + box.width / 2, y: box.top + box.height / 2 }, checked)
         }
       }
       await delay(100)
@@ -856,9 +1036,10 @@
     return step?.type === 'contextmenu' || step?.button === 2
   }
 
-  function dispatchLeftClick (target, point, guard = () => {}) {
+  function dispatchLeftClick (target, point, guard = () => {}, onDispatch = () => {}) {
     if (!running || !target || typeof target.dispatchEvent !== 'function') return false
     guard()
+    onDispatch()
     dispatchPointerIfSupported(target, 'pointerdown', point, 0, 1)
     guard()
     if (!target.isConnected) return true
@@ -940,11 +1121,19 @@
     let target = pageElementFromPoint(point.x, point.y)
     if (macro.rowSchema === 3 && row) {
       revealTarget(row, row)
-      await delay(150)
-      point = macroPoint(macro, row)
-      target = pageElementFromPoint(point.x, point.y)
-      if (macro.trigger.type === 'contextmenu' || macro.trigger.rowTarget) return row.contains(target) ? target : null
-      return findMatchingTriggerControl(row, macro.trigger.control, point)
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await delay(150)
+        if (!running || !row.isConnected) return null
+        point = macroPoint(macro, row)
+        target = pageElementFromPoint(point.x, point.y)
+        if (macro.trigger.type === 'contextmenu' || macro.trigger.rowTarget) {
+          if (row.contains(target)) return target
+        } else {
+          const control = findMatchingTriggerControl(row, macro.trigger.control, point)
+          if (control) return control
+        }
+      }
+      return null
     }
     if (!target || !isVisible(target)) return null
     const rowCandidate = row || interactionRowFor(target)
@@ -979,7 +1168,12 @@
       .filter(element => !Dom || Dom.enabled(element))
       .filter(element => matchesRecordedControl(element, { control, label: control.label }))
       .sort((a, b) => distanceToPoint(a, point) - distanceToPoint(b, point))
-    return candidates[0] || null
+    if (candidates.length === 1) return candidates[0]
+    if (candidates.length > 1) {
+      const direct = interactiveControlFor(pageElementFromPoint(point.x, point.y))
+      if (candidates.includes(direct)) return direct
+    }
+    return null
   }
 
   function distanceToPoint (element, point) {
@@ -1068,15 +1262,17 @@
     if (!step.control) {
       const coordinateTarget = pageElementFromPoint(step.x, step.y)
       const interactive = coordinateTarget?.closest?.('button, [role="button"], [role="menuitem"], [role="option"], [data-tid]')
-      if (interactive && isVisible(interactive) && !isExtensionElement(interactive)) return interactive
+      if (interactive && (!scope || scope.contains(interactive)) && isVisible(interactive) && !isExtensionElement(interactive)) return interactive
     }
     return null
   }
 
   function findRecordedScope (scope) {
     if (!scope) return null
-    const scopes = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]')]
+    const listRoot = activeMacro?.rowSchema === 3 ? Dom.rootFor(activeMacro.rowAnchor) : null
+    const scopes = (activeMacro?.kind === 'contacts' && listRoot ? transientLayers(activeMacro, listRoot) : [...document.querySelectorAll(LAYER_SELECTOR)])
       .filter(isVisible)
+      .filter(element => !listRoot || !element.contains(listRoot))
       .filter(element => scope.role ? element.getAttribute('role') === scope.role || (scope.modal && element.getAttribute('aria-modal') === 'true') : true)
     scopes.sort((a, b) => scopeSimilarity(b, scope) - scopeSimilarity(a, scope))
     return scopes.length === 1 || (scopes[0] && scopeSimilarity(scopes[0], scope) > scopeSimilarity(scopes[1], scope)) ? scopes[0] : null
@@ -1093,10 +1289,19 @@
 
   function matchesRecordedControl (element, step) {
     const control = step.control
+    const actualLabel = getOwnVisibleText(element).toLocaleLowerCase()
+    const expectedLabel = String(step.label || control?.label || control?.aria || '').trim().toLocaleLowerCase()
+    const cancelLabel = /^(?:cancel|close|no|取消|关闭|關閉|否|cancelar|cerrar|não|fechar)$/i
+    if (cancelLabel.test(actualLabel) && actualLabel !== expectedLabel) return false
     if (!control) return step.label && getOwnVisibleText(element).toLocaleLowerCase() === step.label.toLocaleLowerCase()
     if (Dom?.destructive(step) && Dom.intent(step) !== Dom.intent({ label: getOwnVisibleText(element), control: { tid: element.getAttribute('data-tid'), aria: element.getAttribute('aria-label') } })) return false
-    if (Dom?.intent(step) === 'menu' && Dom.intent({ label: getOwnVisibleText(element), control: { tid: element.getAttribute('data-tid') } }) === 'menu') return true
-    if (control.tid && element.getAttribute('data-tid') === control.tid) return true
+    if (Dom?.intent(step) === 'menu' && Dom.intent({ label: getOwnVisibleText(element), control: { tid: element.getAttribute('data-tid'), aria: element.getAttribute('aria-label') } }) === 'menu') return true
+    if (control.tid && element.getAttribute('data-tid') === control.tid) {
+      const expected = String(control.label || control.aria || step.label || '').trim().toLocaleLowerCase()
+      const actual = getOwnVisibleText(element).toLocaleLowerCase()
+      if (expected && actual && expected !== actual && !Dom?.intent(step)) return false
+      return true
+    }
     if (control.aria && element.getAttribute('aria-label') === control.aria) return true
     if (control.label && getOwnVisibleText(element).toLocaleLowerCase() === control.label.toLocaleLowerCase()) return true
     return false
@@ -1200,10 +1405,13 @@
     return Math.max(0, Number.isFinite(value) ? Math.round(value) : 300)
   }
 
-  function getVisibleFailureDialog () {
+  function getVisibleFailureDialog (macro = activeMacro) {
+    let listRoot = null
+    if (macro?.rowSchema === 3) { try { listRoot = Dom.rootFor(macro.rowAnchor) } catch (_) {} }
     const candidates = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="alert"], [aria-modal="true"]')]
       .filter(isVisible)
-      .filter(element => !acknowledgedAlerts.has(element))
+      .filter(element => !listRoot || !element.contains(listRoot))
+      .filter(element => acknowledgedAlerts.get(element) !== getAccessibleText(element))
       .filter(dialog => {
         const text = (dialog.getAttribute('aria-label') || '') + ' ' + (dialog.innerText || dialog.textContent || '')
         return Dom ? Dom.failureKind(text) : /无法删除|無法刪除|不能删除|不能刪除|cannot delete|can't delete|try again|稍后再试|稍後再試/i.test(text)
@@ -1366,10 +1574,14 @@
   function networkCommand (action, data = {}) {
     if (!chrome.runtime?.sendMessage) return Promise.reject(new Error('浏览器网络诊断不可用；请确认新版扩展已完整加载'))
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { const error = new Error('浏览器接口桥接超时，请重新加载扩展后刷新页面'); error.notSent = action === 'prepare-delete'; reject(error) }, 8000)
+      let settled = false
+      const timer = setTimeout(() => { settled = true; const error = new Error('浏览器接口桥接超时，请重新加载扩展后刷新页面'); error.notSent = action === 'prepare-delete'; reject(error) }, 8000)
       chrome.runtime.sendMessage({ channel: 'teams-clean-network-v603', action, ...data }, response => {
+        const runtimeError = chrome.runtime.lastError?.message
+        if (settled) return
+        settled = true
         clearTimeout(timer)
-        const error = chrome.runtime.lastError?.message || response?.error
+        const error = runtimeError || response?.error
         if (error) { const failure = new Error(error); failure.pending = Boolean(response?.pending); failure.notSent = Boolean(response?.notSent || action === 'prepare-delete'); reject(failure) }
         else { if (['begin', 'end', 'report'].includes(action)) networkDiagnostic = response?.data || null; resolve(response?.data) }
       })
@@ -1378,12 +1590,15 @@
 
   async function exportDiagnostics () {
     if (busy || recorder || apiCalibration) return
-    const page = await apiCommand('status').catch(() => ({ unavailable: true }))
-    const network = await networkCommand('report').catch(() => ({ unavailable: true, note: '请完成一次接口校准后再导出网络诊断' }))
-    const macro = activeMacro || pausedMacro
-    const data = { version: '6.3.1', kind: ui.mode.value, mode: ui.engine.value, progress: { confirmed: state.success, unresolved: state.failed.size, uncertain: state.uncertainIds.size, attempts: state.rounds },
+    const isApi = apiMode()
+    const page = isApi ? await apiCommand('status').catch(() => ({ unavailable: true })) : {}
+    const network = isApi ? await networkCommand('report').catch(() => ({ unavailable: true, note: '请完成一次接口校准后再导出网络诊断' })) : { applicable: false, note: '当前使用录制回放，不需要接口校准' }
+    const macro = [activeMacro, pausedMacro].find(item => item?.kind === ui.mode.value) || (isApi ? null : (await chrome.storage.local.get(savedKey(ui.mode.value)).catch(() => ({})))[savedKey(ui.mode.value)])
+    const outcomes = {}
+    for (const issue of state.issues.values()) outcomes[issue.outcome] = (outcomes[issue.outcome] || 0) + 1
+    const data = { version: '6.3.2', kind: ui.mode.value, mode: isApi ? 'api' : 'macro', progress: { confirmed: state.success, unresolved: state.failed.size, uncertain: state.uncertainIds.size, attempts: state.rounds, hidden: state.hidden.size, pendingEvidence: state.pendingProof.size },
       viewport: viewport(), recording: macro && macro.engine !== 'api' ? { kind: macro.kind, rowSchema: macro.rowSchema || null, triggerType: macro.trigger.type, stepCount: macro.actions.length, viewport: macro.viewport } : null,
-      transport: apiTransport, calibrationIssue, lastNetworkResult, macroFailure: lastMacroDiagnostic, page: { hooks: page.hooks || null, observation: page.observation || null, diagnostic: page.diagnostic || null }, network }
+      transport: isApi ? apiTransport : 'dom', calibrationIssue: isApi ? calibrationIssue : null, lastNetworkResult: isApi ? lastNetworkResult : null, outcomes, macroFailure: lastMacroDiagnostic, layerInspection: !isApi && macro?.rowSchema === 3 ? layerReport(macro) : null, page: { hooks: page.hooks || null, observation: page.observation || null, diagnostic: page.diagnostic || null }, network }
     const text = JSON.stringify(data, null, 2)
     ui.diagnostics.value = text
     ui.diagnostics.hidden = false

@@ -16,6 +16,7 @@ const write = data => chrome.storage.session.set({ [KEY]: data })
 function senderAllowed (sender) {
   if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id) || sender.tab.id < 0 || sender.frameId !== 0 ||
     typeof sender.documentId !== 'string' || !sender.documentId || sender.documentId.length > 256) return false
+  if (sender.documentLifecycle !== undefined && sender.documentLifecycle !== 'active') return false
   try { const url = new URL(sender.url); return url.protocol === 'https:' && url.origin === 'https://teams.live.com' && !url.username && !url.password } catch (_) { return false }
 }
 function activeFor (run, details) {
@@ -35,6 +36,9 @@ function publicReport (run) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.channel !== 'teams-clean-network-v603' || !senderAllowed(sender) ||
     !['begin', 'end', 'report', 'capture-status', 'ack-calibration', 'prepare-delete', 'release-delete', 'keepalive', 'cancel-capture'].includes(message.action)) return false
+  if (message.action === 'begin' && message.ids !== undefined && (!Array.isArray(message.ids) || message.ids.length > 2000 || !message.ids.every(id => typeof id === 'string' && id.length < 1000))) return false
+  if (message.action === 'prepare-delete' && !P.chatId(message.id)) return false
+  if (message.action === 'release-delete' && !['success', 'auth', 'rejected', 'uncertain', 'throttled', 'server', 'unknown'].includes(message.outcome)) return false
   sequential(async () => {
     const run = await read()
     if (message.action === 'capture-status') return capture.status(sender)

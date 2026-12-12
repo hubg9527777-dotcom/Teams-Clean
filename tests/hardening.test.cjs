@@ -15,7 +15,7 @@ test('发布标签中的命令替换、分隔符、路径和换行全部被拒�
 })
 
 test('CI所有Action固定40位SHA，测试只读、发布隔离、不持久化令牌', () => {
-  const source = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8')
+  const source = fs.readFileSync(path.join(root, '.github/disabled-workflows/release.yml'), 'utf8')
   const uses = [...source.matchAll(/uses:\s+([^\s#]+)/g)].map(match => match[1])
   assert.equal(uses.length, 5)
   for (const action of uses) assert.match(action, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/)

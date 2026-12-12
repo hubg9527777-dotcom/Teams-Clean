@@ -23,7 +23,7 @@ function inspect (buffer, file, source) {
   for (const [rule, expression] of rules) {
     expression.lastIndex = 0
     for (const match of text.matchAll(expression)) {
-      const fixture = rule === 'credential-assignment' && fixtureSentinels.some(value => match[0].includes(value))
+      const fixture = rule === 'credential-assignment' && /^tests[\/\\][^\/\\]+\.test\.cjs(?:@[a-f0-9]{12})?$/.test(file) && fixtureSentinels.includes(match[1])
       results.push({ source, file, line: text.slice(0, match.index).split('\n').length, rule, classification: fixture ? 'known-test-fixture' : 'review-required' })
     }
   }
@@ -38,9 +38,10 @@ function walk (directory) {
 }
 walk(root)
 let historicalBlobs = 0
-let historyAvailable = true
+const workingTreeOnly = process.argv.includes('--working-tree')
+let historyAvailable = !workingTreeOnly
 let gitConfigScanned = false
-try {
+if (!workingTreeOnly) try {
   const configPath = execFileSync('git', ['rev-parse', '--git-path', 'config'], { cwd: root, encoding: 'utf8' }).trim()
   inspect(fs.readFileSync(path.resolve(root, configPath)), '.git/config', 'local-git-config')
   gitConfigScanned = true
@@ -56,5 +57,13 @@ try {
 } catch (_) { historyAvailable = false }
 const ignoreChecks = Object.fromEntries(['.env', '.env.local', '.env.production', '.env.example', 'sample.pem', 'sample.key', 'sample.har'].map(file => [file, spawnSync('git', ['check-ignore', '-q', '--no-index', file], { cwd: root }).status === 0]))
 let trackedSensitivePaths = []
-try { trackedSensitivePaths = execFileSync('git', ['ls-files', '--', '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.har'], { cwd: root, encoding: 'utf8' }).trim().split('\n').filter(Boolean) } catch (_) {}
-console.log(JSON.stringify({ generatedAt: new Date().toISOString(), scope: 'Project working files including raw binary strings; local Git config and reachable Git blobs. Excludes other .git internals, node_modules and dist. No OCR; no remote/deleted Git objects. ZIP entries require separate artifact inspection.', workingFiles, historicalBlobs, historyAvailable, gitConfigScanned, trackedSensitivePaths, ignoreChecks, candidates: results, reviewRequired: results.filter(item => item.classification === 'review-required').length }, null, 2))
+let trackedPathsChecked = false
+try {
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean)
+  trackedSensitivePaths = tracked.filter(file => {
+    const name = path.basename(file)
+    return (name === '.env' || (name.startsWith('.env.') && name !== '.env.example') || /\.(?:pem|key|p12|pfx|har|crt|cer|der|jks|keystore)$/i.test(name))
+  })
+  trackedPathsChecked = true
+} catch (_) {}
+console.log(JSON.stringify({ generatedAt: new Date().toISOString(), scope: 'Project working files including raw binary strings; local Git config and reachable Git blobs. Excludes other .git internals, node_modules and dist. No OCR; no remote/deleted Git objects. ZIP entries require separate artifact inspection.', workingTreeOnly, workingFiles, historicalBlobs, historyAvailable, gitConfigScanned, trackedPathsChecked, trackedSensitivePaths, ignoreChecks, candidates: results, reviewRequired: results.filter(item => item.classification === 'review-required').length }, null, 2))

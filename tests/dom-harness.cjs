@@ -83,7 +83,7 @@ module.exports = function harness () {
     sessionStorage: { getItem: () => 'contacts', setItem: () => {} },
     chrome: { storage: { local: { get: async key => ({ [key]: storage[key] }), set: async data => Object.assign(storage, data) } } },
     navigator: { locks: { request: async (_, __, operation) => operation({}) } },
-    getComputedStyle: element => ({ display: element.style.display || 'block', visibility: element.style.visibility || 'visible' }),
+    getComputedStyle: element => ({ display: element.style.display || 'block', visibility: element.style.visibility || 'visible', position: element.style.position || 'static', opacity: element.style.opacity || '1', pointerEvents: element.style.pointerEvents || 'auto' }),
     AbortController, DOMException, performance: { now: () => now }, setTimeout, clearTimeout, console, Date })
   const load = file => vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context)
   load('core.js'); load('dom-engine.js'); load('api-policy.js')
@@ -94,7 +94,8 @@ module.exports = function harness () {
       status: () => ui.status.textContent, stop: stopRun, resume: () => pausedMacro && startRun(pausedMacro, true),
       executeOne: async (macro,item) => { running=true; activeMacro=macro; activeController=new AbortController(); try{return await executeRecordedItem(macro,item)}finally{running=false;activeController=null} },
       progress: () => ({success:state.success, unresolved:state.failed.size, uncertain:state.uncertainIds.size, paused:Boolean(pausedMacro), rounds:state.rounds}),
-      matching: matchesRecordedControl, find: findRecordedAction, step: recordedMouseStep };
+      inspect: macro => layerReport(macro), matching: matchesRecordedControl, find: findRecordedAction, step: recordedMouseStep, exactHide: exactHideAction,
+      hideOne: async item => { running=true; activeController=new AbortController(); try{return await hideRejectedItem(item,activeController.signal)}finally{running=false;activeController=null} } };
     init()
   })()`)
   vm.runInContext(source, context)

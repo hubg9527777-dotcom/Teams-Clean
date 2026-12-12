@@ -102,10 +102,12 @@
 
   // A record-aware queue. Uncertain submissions are quarantined, never replayed.
   // Failed records get one attempt per full sweep; later rows remain reachable.
-  async function runAdaptiveQueue ({ scan, execute, scroll, reset, state, signal, status, reconcile = async () => false, wait = sleep, maxPasses = 3, idleRounds = 5, maxItems = 10000 }) {
+  async function runAdaptiveQueue ({ scan, execute, scroll, reset, state, signal, status, reconcile = async () => false, reconcileSnapshot = () => [], wait = sleep, maxPasses = 3, idleRounds = 5, maxItems = 10000, maxConsecutiveUncertain = Infinity }) {
     state.issues ||= new Map()
     state.uncertainIds ||= new Set()
     let consecutiveFailures = 0
+    let consecutiveUncertain = new Set()
+    let uncertainChecks = 0
     let finalSeen = new Set()
     for (let pass = 0; pass < maxPasses; pass++) {
       assertActive(signal)
@@ -126,6 +128,20 @@
           continue
         }
         loadingRounds = 0
+        for (const id of await reconcileSnapshot(snapshot)) {
+          if (!state.failed.has(id) && !state.uncertainIds.has(id)) continue
+          state.uncertainIds.delete(id); state.failed.delete(id); state.issues.delete(id)
+          state.processed.add(id); state.success++
+          consecutiveUncertain.delete(id)
+          state.skipped = state.failed.size; state.uncertain = state.uncertainIds.size
+          status(state, pass + 1, 'success', '延迟同步后补确认移除')
+        }
+        if (consecutiveUncertain.size >= maxConsecutiveUncertain) {
+          if (++uncertainChecks >= 3) throw new Error('连续三条删除结果仍待核对，已暂停；不会重复提交待核对项')
+          await wait(700, signal)
+          continue
+        }
+        uncertainChecks = 0
         for (const item of snapshot.items) finalSeen.add(item.id)
         if (state.issues.size + state.processed.size > maxItems) throw new Error('记录数量超过保护上限，已保留进度')
         // If a previously removed row reappears, report it instead of claiming clean.
@@ -153,7 +169,7 @@
         const execution = await execute(item)
         assertActive(signal)
         const result = typeof execution === 'string' ? execution : execution?.outcome
-        if (execution?.fatal) throw new Error(execution.reason || '页面结构无法安全识别，已保留进度')
+        if (execution?.fatal && result !== 'uncertain') throw new Error(execution.reason || '页面结构无法安全识别，已保留进度')
         state.rounds++
         if (result === 'success') {
           state.processed.add(item.id)
@@ -161,18 +177,21 @@
           state.failed.delete(item.id)
           state.issues.delete(item.id)
           consecutiveFailures = 0
+          consecutiveUncertain.clear()
         } else {
-          const outcome = result === 'uncertain' ? result : result === 'rejected' ? result : 'failure'
+          const outcome = ['uncertain', 'rejected', 'transient'].includes(result) ? result : 'failure'
           state.failed.add(item.id)
           state.issues.set(item.id, { outcome, attempts: (previous?.attempts || 0) + 1, reason: execution?.reason || '记录未确认移除' })
           if (outcome === 'uncertain') state.uncertainIds.add(item.id)
           consecutiveFailures = outcome === 'failure' ? consecutiveFailures + 1 : 0
-          if (consecutiveFailures >= 5) throw new Error('连续五条记录均无法执行录制步骤，可能页面结构已改变；已保留进度')
+          if (outcome === 'uncertain') consecutiveUncertain.add(item.id); else consecutiveUncertain.clear()
         }
         state.skipped = state.failed.size
         state.uncertain = state.uncertainIds.size
-        status(state, pass + 1, result)
-        await wait(result === 'success' ? 250 : 1000, signal)
+        status(state, pass + 1, result, execution?.reason || '')
+        if (execution?.fatal) throw new Error(execution.reason || '提交结果待核对，页面无法恢复，已保留进度')
+        if (consecutiveFailures >= 5) throw new Error('连续五条记录均无法匹配录制步骤；请检查菜单或重新录制，已保留进度')
+        await wait(result === 'success' ? 450 : result === 'transient' ? 2000 : 1000, signal)
       }
     }
     // Recheck quarantined targets without sending another delete action.
