@@ -59,7 +59,7 @@ function harness (responseFactory = () => new Response(null, { status: 200 }), e
   globalThis.__test = {
     untrustedClick: name => ui[name].listeners.click({isTrusted:false}),
     click: name => ui[name].listeners.click({isTrusted:true}),
-    snapshot: () => ({ ready: apiReady, manual: apiManualAck, verified: apiVerified, transport: apiTransport, calibration: apiCalibration, hidden: state.hidden.size, phase: state.phase, success: state.success, uncertain: state.uncertain || 0, startDisabled: ui.start.disabled, probeDisabled: ui.probe.disabled, verifyHidden: ui.verify.hidden, status: ui.status.textContent, steps: ui.steps.textContent }),
+    snapshot: () => ({ ready: apiReady, manual: apiManualAck, verified: apiVerified, transport: apiTransport, calibration: apiCalibration, hidden: state.hidden.size, phase: state.phase, success: state.success, uncertain: state.uncertain || 0, startDisabled: ui.start.disabled, startText: ui.start.textContent, probeDisabled: ui.probe.disabled, verifyHidden: ui.verify.hidden, status: ui.status.textContent, steps: ui.steps.textContent }),
     run: resumed => startRun({kind:'chat',engine:'api'}, resumed), stop: stopRun,
     expireDeadline: () => { networkDeadline = Date.now()-1 },
     export: exportDiagnostics
@@ -217,4 +217,14 @@ test('批量暂停后后台校准丢失：继续仍执行剩余记录，既不�
   assert.equal(h.api.snapshot().uncertain, 1)
   assert.equal(h.calls.length, 4)
   assert.equal(new Set(h.calls.map(call => call.url)).size, 4)
+})
+
+test('校准期间没有捕获修改请求时第三步明确等待验证，并提示全部聊天录制后备', async () => {
+  const h = harness()
+  await h.api.click('calibrate')
+  await h.api.click('calibrate')
+  assert.equal(h.api.snapshot().startDisabled, true)
+  assert.equal(h.api.snapshot().startText, '3. 等待接口验证')
+  assert.match(h.api.snapshot().status, /全部聊天\/仅群组/)
+  assert.equal(h.calls.length, 0)
 })

@@ -105,6 +105,7 @@
   async function runAdaptiveQueue ({ scan, execute, scroll, reset, state, signal, status, reconcile = async () => false, reconcileSnapshot = () => [], wait = sleep, maxPasses = 3, idleRounds = 5, maxItems = 10000, maxConsecutiveUncertain = Infinity }) {
     state.issues ||= new Map()
     state.uncertainIds ||= new Set()
+    state.excluded ||= new Set()
     let consecutiveFailures = 0
     let consecutiveUncertain = new Set()
     let uncertainChecks = 0
@@ -143,7 +144,7 @@
         }
         uncertainChecks = 0
         for (const item of snapshot.items) finalSeen.add(item.id)
-        if (state.issues.size + state.processed.size > maxItems) throw new Error('记录数量超过保护上限，已保留进度')
+        if (state.issues.size + state.processed.size + state.excluded.size > maxItems) throw new Error('记录数量超过保护上限，已保留进度')
         // If a previously removed row reappears, report it instead of claiming clean.
         for (const item of snapshot.items) {
           if (state.processed.has(item.id)) {
@@ -154,7 +155,7 @@
             state.issues.set(item.id, { outcome: 'uncertain', reason: '已移除记录重新出现，需核对同步结果' })
           }
         }
-        const item = snapshot.items.find(item => !attempted.has(item.id) && !state.processed.has(item.id) && !state.uncertainIds.has(item.id))
+        const item = snapshot.items.find(item => !attempted.has(item.id) && !state.processed.has(item.id) && !state.uncertainIds.has(item.id) && !state.excluded.has(item.id))
         if (!item) {
           const moved = await scroll()
           idle = moved ? 0 : idle + 1
@@ -174,6 +175,12 @@
         if (result === 'success') {
           state.processed.add(item.id)
           state.success++
+          state.failed.delete(item.id)
+          state.issues.delete(item.id)
+          consecutiveFailures = 0
+          consecutiveUncertain.clear()
+        } else if (result === 'excluded') {
+          state.excluded.add(item.id)
           state.failed.delete(item.id)
           state.issues.delete(item.id)
           consecutiveFailures = 0

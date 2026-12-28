@@ -23,3 +23,14 @@ dist/
 *.log
 security-scan.json
 test-results.txt
+
+# Local credential-bearing configuration (do not force-add)
+.envrc
+.netrc
+.npmrc
+.pypirc
+.aws/credentials
+id_rsa
+id_ed25519
+id_ecdsa
+id_dsa

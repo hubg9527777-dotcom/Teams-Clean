@@ -1,4 +1,4 @@
-# Teams Clean 6.3.2 半自动构建、手动 Release
+# Teams Clean 6.3.3 半自动构建、手动 Release
 
 ## 1. 更新仓库（一次性）
 
@@ -24,8 +24,8 @@
 
 ## 3. 手动创建 Release
 
-先用真实 Teams 测试账号验证三个模块的少量记录、暂停及恢复，并检查实际删除数与插件统计。先核对 `git fetch origin --tags`、`git tag -l v6.3.2`、`git ls-remote --tags origin refs/tags/v6.3.2`。已存在标签或 Release 时不要强推或覆盖，先确认发布策略。
+先用真实 Teams 测试账号验证三个模块的少量记录、暂停及恢复，并检查实际删除数与插件统计。先核对 `git fetch origin --tags`、`git tag -l v6.3.3`、`git ls-remote --tags origin refs/tags/v6.3.3`。已存在标签或 Release 时不要强推或覆盖，先确认发布策略。
 
-访问 https://github.com/hubg9527777-dotcom/Teams-Clean/releases/new ，选择通过检查的准确 commit，创建标签 `v6.3.2`，标题 `Teams Clean v6.3.2`，粘贴 CHANGELOG 更新说明。上传内层 `Teams-Clean-v6.3.2.zip` 与相应的 `SHA256SUMS.txt`，而不是源码 ZIP 或外层 artifact ZIP。建议先草稿或预发布，再正式发布。再次核对下载的安装包和摘要。
+访问 https://github.com/hubg9527777-dotcom/Teams-Clean/releases/new ，选择通过检查的准确 commit，创建标签 `v6.3.3`，标题 `Teams Clean v6.3.3`，粘贴 CHANGELOG 更新说明。上传内层 `Teams-Clean-v6.3.3.zip` 与相应的 `SHA256SUMS.txt`，而不是源码 ZIP 或外层 artifact ZIP。建议先草稿或预发布，再正式发布。再次核对下载的安装包和摘要。
 
 完整 Git 历史需另行在真实克隆中扫描（`node scripts/security-scan.cjs` 仅启发式）；真实泄露的密钥必须撤销并轮换。未修改 Teams 认证、录制、网络权限和清理逻辑。云端首次运行、远端标签和真实账户兼容性均待确认。

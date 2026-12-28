@@ -41,6 +41,9 @@ function main () {
   const archive = build({ root, tag })
   verifyEntries(archive)
   const name = path.basename(archive)
+  const artifactReport = JSON.parse(run(process.execPath, ['scripts/security-scan.cjs', '--working-tree', '--archive', name], root, true))
+  gateScan(artifactReport, process.env.GITHUB_ACTIONS === 'true')
+  if (artifactReport.archiveFiles !== files.length) throw new Error('Incomplete installation archive scan')
   const digest = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex')
   const checksum = path.join(path.dirname(archive), 'SHA256SUMS.txt')
   if (fs.existsSync(checksum)) {

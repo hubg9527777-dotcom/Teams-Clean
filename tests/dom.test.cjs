@@ -22,7 +22,22 @@ function scene (mode = 'errors') {
             if (mode === 'errors' && id === 'temporary' && attempts[id] === 1) error('Inténtalo de nuevo más tarde')
             else if (mode === 'errors' && id === 'refused') error('Cannot delete this contact')
             else if (mode === 'uncertain' && id === 'temporary') {} // accepted click, no confirmed effect
-            else row.remove()
+            else {
+              row.remove()
+              if (id === 'temporary' && ['duplicate-during-sync', 'persistent-duplicate'].includes(mode)) {
+                const duplicate = h.make('div', { role: 'listitem', 'data-contact-id': 'normal' }, 'Temporary React duplicate')
+                root.append(duplicate)
+                if (mode === 'duplicate-during-sync') h.schedule(1200, () => duplicate.remove())
+              }
+              if (id === 'temporary' && ['unmount-during-sync','late-unmount-during-sync'].includes(mode)) {
+                root.remove()
+                h.schedule(mode === 'late-unmount-during-sync' ? 16000 : 1800, () => h.document.body.append(root))
+              }
+              if (id === 'temporary' && mode === 'structure-during-sync') {
+                root.setAttribute('role', 'grid')
+                h.schedule(1200, () => root.setAttribute('role', 'list'))
+              }
+            }
           })
         })); h.document.body.append(dialog)
       })); h.document.body.append(menu)
@@ -157,4 +172,104 @@ test('联络人弹层修复：独立浮动弹层不当作静态侧栏跳过', as
 
 test('联络人弹层修复：短暂未知弹层自行消失后继续，不需要再次录制', async () => {
   const h = scene('success'); await h.record(); const layer = panel635(h,{role:'listbox'},[100,100,200,150]); h.schedule(1150,()=>layer.remove()); await h.api.save(); assert.equal(h.api.progress().success,3)
+})
+
+
+// Reproduce the reported Teams activity layout: listbox containing the rows,
+// a hidden listbox, and a connected 0x0 nonmodal dialog.
+function activityScene () {
+  const h = harness('activity')
+  const root = h.make('div', { id: 'fixture-list', role: 'listbox' })
+  h.document.body.append(root)
+  const attempts = {}
+  for (const id of ['manual', 'first', 'second']) {
+    const row = h.make('div', { role: 'listitem', 'data-notification-id': id }, id)
+    row.addEventListener('contextmenu', () => {
+      const menu = h.make('div', { role: 'menu' })
+      const remove = h.make('button', { 'data-tid': 'remove-notification' }, 'Remove')
+      remove.addEventListener('click', () => { attempts[id] = (attempts[id] || 0) + 1; menu.remove(); row.remove() })
+      menu.append(remove); h.document.body.append(menu)
+    })
+    root.append(row)
+  }
+  const record = async () => {
+    h.api.record(); h.user(root.children[0], 2); await h.clock(200)
+    h.user(h.document.querySelector('[role="menu"]').children[0]); await h.clock(1000)
+  }
+  return { ...h, root, attempts, record }
+}
+
+test('活动回归：零尺寸非模态残留对话框不阻止右键清理，列表承载层不会被关闭', async () => {
+  const h = activityScene()
+  const hidden = panel635(h, {role:'listbox'}, [0,0,0,0], {display:'none', position:'absolute'})
+  const placeholder = panel635(h, {role:'dialog'}, [0,0,0,0])
+  await h.record(); await h.api.save()
+  assert.equal(h.api.progress().success, 2)
+  assert.deepEqual(h.attempts, {manual:1, first:1, second:1})
+  assert.equal(h.root.children.length, 0)
+  assert.equal(placeholder.isConnected, true)
+  assert.equal(hidden.isConnected, true)
+  const report = h.api.inspect(h.storage['teams-clean-macro-v6-activity'])
+  assert.equal(report.blocking, 0)
+  assert.ok(report.layers.some(entry => entry.reason === 'outside-viewport'))
+  assert.ok(report.layers.some(entry => entry.reason === 'list-container'))
+})
+
+test('活动回归：零尺寸真正模态对话框不能跳过，关闭后继续旧进度', async () => {
+  const h = activityScene(); await h.record()
+  const modal = panel635(h, {role:'dialog', 'aria-modal':'true'}, [0,0,0,0])
+  await h.api.save(); assert.equal(h.api.progress().rounds, 0); assert.equal(h.api.progress().paused, true)
+  assert.deepEqual(h.attempts, {manual:1})
+  modal.remove(); await h.api.resume()
+  assert.equal(h.api.progress().success, 2)
+  assert.deepEqual(h.attempts, {manual:1, first:1, second:1})
+})
+
+test('活动回归：零尺寸外层有可见按钮时不得当成空弹层或擅自点击', async () => {
+  const h = activityScene(); await h.record()
+  const popup = panel635(h, {role:'dialog'}, [0,0,0,0])
+  const button = h.make('button', {}, 'Continue'); let clicks = 0
+  button.addEventListener('click', () => clicks++); popup.append(button)
+  button.getBoundingClientRect = () => ({left:200, top:100, right:300, bottom:140, width:100, height:40})
+  await h.api.save(); assert.equal(h.api.progress().rounds, 0); assert.equal(h.api.progress().paused, true)
+  assert.equal(clicks, 0); assert.deepEqual(h.attempts, {manual:1})
+})
+
+test('活动回归：存在无关但与列表分离的静态筛选区域仍可继续', async () => {
+  const h = activityScene(); await h.record()
+  const sidebar = panel635(h, {role:'listbox'}, [650,80,160,250])
+  await h.api.save(); assert.equal(h.api.progress().success, 2); assert.equal(sidebar.isConnected,true)
+})
+
+for (const [mode, issue] of [
+  ['duplicate-during-sync','duplicate-row-identity'],
+  ['unmount-during-sync','missing-or-ambiguous-list'],
+  ['structure-during-sync','list-structure-changed']
+]) test('联系人回归：已提交删除后暂时异常的原列表恢复，再核验和继续：' + mode, async () => {
+  const h = scene(mode); await h.record(); await h.api.save()
+  assert.equal(h.api.progress().success, 3)
+  assert.equal(h.api.progress().unresolved, 0)
+  assert.equal(h.api.progress().paused, false)
+  assert.deepEqual(h.attempts, {manual:1, temporary:1, normal:1, refused:1})
+  assert.equal(h.root.children.length, 0)
+  assert.equal(h.api.listVerification().issue, issue)
+  assert.equal(h.api.listVerification().recovered, true)
+})
+
+test('联系人回归：持续重复身份的列表必须停止，不把缺席当成功或删除其他记录', async () => {
+  const h = scene('persistent-duplicate'); await h.record(); await h.api.save()
+  assert.equal(h.api.progress().success, 0)
+  assert.equal(h.api.progress().uncertain, 1)
+  assert.equal(h.api.progress().paused, true)
+  assert.deepEqual(h.attempts, {manual:1, temporary:1})
+  assert.equal(h.api.listVerification().issue, 'duplicate-row-identity')
+  assert.equal(h.api.listVerification().recovered, false)
+  assert.equal(h.api.diagnostic().reason, 'list-not-stable')
+})
+
+test('联系人回归：超过首轮核验时间的列表恢复后，可从待核对证据补确认且不重发', async () => {
+  const h = scene('late-unmount-during-sync'); await h.record(); await h.api.save()
+  assert.equal(h.api.progress().success, 3)
+  assert.equal(h.api.progress().unresolved, 0)
+  assert.deepEqual(h.attempts, {manual:1, temporary:1, normal:1, refused:1})
 })

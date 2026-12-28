@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-module.exports = function harness () {
+module.exports = function harness (kind = 'contacts') {
   let now = 0
   const later = []
   const clock = async ms => { now += ms; for (let i = 0; i < later.length;) { if (later[i].due <= now) { const task = later.splice(i, 1)[0]; task.fn() } else i++ } }
@@ -80,7 +80,7 @@ module.exports = function harness () {
   const context = vm.createContext({ document, window, Element, MouseEvent: Event, PointerEvent: Event, KeyboardEvent: Event,
     crypto: require('node:crypto').webcrypto,
     innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1, location: { origin: 'https://teams.live.com', pathname: '/v2/', hash: '' },
-    sessionStorage: { getItem: () => 'contacts', setItem: () => {} },
+    sessionStorage: { getItem: () => kind, setItem: () => {} },
     chrome: { storage: { local: { get: async key => ({ [key]: storage[key] }), set: async data => Object.assign(storage, data) } } },
     navigator: { locks: { request: async (_, __, operation) => operation({}) } },
     getComputedStyle: element => ({ display: element.style.display || 'block', visibility: element.style.visibility || 'visible', position: element.style.position || 'static', opacity: element.style.opacity || '1', pointerEvents: element.style.pointerEvents || 'auto' }),
@@ -91,15 +91,15 @@ module.exports = function harness () {
   let source = fs.readFileSync(path.join(__dirname, '..', 'inject.js'), 'utf8')
   source = source.replace('  init()\n})()', `
     globalThis.fixtureApi = { record: () => startRecording({timeStamp:performance.now()}), save: () => finishRecordingAndRun({timeStamp:performance.now()}),
-      status: () => ui.status.textContent, stop: stopRun, resume: () => pausedMacro && startRun(pausedMacro, true),
+      status: () => ui.status.textContent, export: exportDiagnostics, diagnosticText: () => ui.diagnostics.value, canDiagnose: () => !ui.diagnose.disabled, selectChat: (engine, consent = false) => {ui.engine.value=engine; switchTaskState(); ui.groupConsent.checked=consent; setRunningUi()}, stop: stopRun, resume: () => pausedMacro && startRun(pausedMacro, true),
       executeOne: async (macro,item) => { running=true; activeMacro=macro; activeController=new AbortController(); try{return await executeRecordedItem(macro,item)}finally{running=false;activeController=null} },
       progress: () => ({success:state.success, unresolved:state.failed.size, uncertain:state.uncertainIds.size, paused:Boolean(pausedMacro), rounds:state.rounds}),
-      inspect: macro => layerReport(macro), matching: matchesRecordedControl, find: findRecordedAction, step: recordedMouseStep, exactHide: exactHideAction,
+      excluded: () => state.excluded.size, chatMenu: chatMenuInfo, chatConfirm: chatConfirmInfo, listVerification: () => state.listVerification, diagnostic: () => lastMacroDiagnostic, inspect: macro => layerReport(macro), matching: matchesRecordedControl, find: findRecordedAction, step: recordedMouseStep, exactHide: exactHideAction,
       hideOne: async item => { running=true; activeController=new AbortController(); try{return await hideRejectedItem(item,activeController.signal)}finally{running=false;activeController=null} } };
     init()
   })()`)
   vm.runInContext(source, context)
   const make = (tag, attrs = {}, label = '') => { const node = new Element(tag); Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value)); node.textContent = label; return node }
-  const user = element => { const r = element.getBoundingClientRect(); const fields = { isTrusted: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }; element.dispatchEvent(new Event('pointerdown', fields)); element.dispatchEvent(new Event('click', fields)) }
+  const user = (element, button = 0) => { const r = element.getBoundingClientRect(); const fields = { isTrusted: true, button, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }; element.dispatchEvent(new Event('pointerdown', fields)); element.dispatchEvent(new Event(button === 2 ? 'contextmenu' : 'click', fields)) }
   return { document, context, api: context.fixtureApi, D: context.TeamsCleanDom, make, user, clock, schedule: (ms, fn) => later.push({ due: now + ms, fn }), storage }
 }

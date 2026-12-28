@@ -48,3 +48,22 @@ test('CI workflow is main-only, read-only and upload opt-in with a fixed SHA', (
   assert.match(text, /if-no-files-found: error/)
   assert.match(text, /dist\/\$\{\{ steps\.build\.outputs\.archive \}\}/)
 })
+
+test('installation archive is explicitly scanned and secret values never appear in output', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-ci-scan-'))
+  try {
+    for (const name of packaging.files) fs.copyFileSync(path.join(root, name), path.join(temp, name))
+    fs.mkdirSync(path.join(temp, 'scripts'))
+    for (const name of ['package.cjs','security-scan.cjs']) fs.copyFileSync(path.join(root, 'scripts', name), path.join(temp, 'scripts', name))
+    const fake = 'AIza' + 'X'.repeat(35)
+    fs.appendFileSync(path.join(temp, 'README.md'), '\n' + fake + '\n')
+    const archive = packaging.build({root: temp, tag: 'v' + require('../manifest.json').version})
+    const result = spawnSync(process.execPath, ['scripts/security-scan.cjs','--working-tree','--archive',path.basename(archive)], {cwd:temp,encoding:'utf8'})
+    assert.equal(result.status,0)
+    assert.ok(!result.stdout.includes(fake))
+    const report = JSON.parse(result.stdout)
+    assert.equal(report.archiveFiles, packaging.files.length)
+    assert.ok(report.candidates.some(c => c.source === 'installation-archive' && c.rule === 'google-api-key'))
+    assert.throws(() => gateScan(report), /blocked/)
+  } finally { fs.rmSync(temp, {recursive: true, force: true}) }
+})
